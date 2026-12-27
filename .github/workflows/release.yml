@@ -1,0 +1,127 @@
+name: 🚀 Release
+
+# main: lint and test the chart, then tag, then publish to gh-pages.
+# A manual run publishes the latest tag again (or a given one).
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, empty for the latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    if: github.event_name == 'push'
+    uses: steled/github-workflows/.github/workflows/semver-tag.yml@b10e4b4e5af300368ae8f5646103908d1952f691 # v1.0.1
+    permissions:
+      contents: write
+    with:
+      dry-run: true
+      breaking-footer: true
+      paths: &release-paths |
+        charts/
+
+  test:
+    name: test
+    needs: plan
+    if: >-
+      !cancelled() && needs.plan.result != 'failure' &&
+      (github.event_name == 'workflow_dispatch' || needs.plan.outputs.new-tag != '')
+    uses: ./.github/workflows/ci.yml
+    with:
+      force: true
+
+  tag:
+    name: tag
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.plan.outputs.new-tag != '' }}
+    uses: steled/github-workflows/.github/workflows/semver-tag.yml@b10e4b4e5af300368ae8f5646103908d1952f691 # v1.0.1
+    permissions:
+      contents: write
+    with:
+      breaking-footer: true
+      paths: *release-paths
+
+  publish:
+    name: publish
+    needs: [test, tag]
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      (needs.tag.result == 'success' || (needs.tag.result == 'skipped' && github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.new-tag || inputs.tag }}
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ (needs.tag.outputs.new-tag || inputs.tag) && format('refs/tags/{0}', needs.tag.outputs.new-tag || inputs.tag) || github.ref }}
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Extract version from tag
+        run: |
+          VERSION="${TAG:-$(git describe --tags --abbrev=0)}"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Detected VERSION=${VERSION}"
+
+      - name: Update Helm Chart version
+        run: |
+          yq eval ".version = \"${VERSION#v}\"" -i charts/fritzbox-cloudflare-dyndns-chart/Chart.yaml
+          yq eval ".appVersion = \"${VERSION#v}\"" -i charts/fritzbox-cloudflare-dyndns-chart/Chart.yaml
+
+      - name: Package Helm Chart
+        run: |
+          mkdir -p packaged
+          helm package charts/fritzbox-cloudflare-dyndns-chart \
+            --version ${VERSION#v} \
+            --destination packaged
+
+      - name: Checkout gh-pages branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: gh-pages
+          path: ghpages
+
+      - name: Merge packaged artifacts into gh-pages
+        run: |
+          mkdir -p ghpages
+          cp packaged/*.tgz ghpages/
+
+          cd ghpages
+
+          if [ -f index.yaml ]; then
+            echo "Merging into existing index.yaml"
+            helm repo index . \
+              --url https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/} \
+              --merge index.yaml
+          else
+            echo "Creating new index.yaml"
+            helm repo index . \
+              --url https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}
+          fi
+
+      - name: Commit and push GH-PAGES changes
+        run: |
+          cd ghpages
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add .
+          git commit -m "Update helm repo for ${VERSION#v}" || echo "Nothing to commit"
+          git push origin gh-pages
