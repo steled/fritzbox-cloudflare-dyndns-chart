@@ -23,7 +23,7 @@ jobs:
   plan:
     name: plan
     if: github.event_name == 'push'
-    uses: steled/github-workflows/.github/workflows/semver-tag.yml@b10e4b4e5af300368ae8f5646103908d1952f691 # v1.0.1
+    uses: steled/github-workflows/.github/workflows/semver-tag.yml@56f6c079601fda0dd108741e869c6b37700ef76b # v1.0.2
     permissions:
       contents: write
     with:
@@ -46,7 +46,7 @@ jobs:
     name: tag
     needs: [plan, test]
     if: ${{ !cancelled() && needs.test.result == 'success' && needs.plan.outputs.new-tag != '' }}
-    uses: steled/github-workflows/.github/workflows/semver-tag.yml@b10e4b4e5af300368ae8f5646103908d1952f691 # v1.0.1
+    uses: steled/github-workflows/.github/workflows/semver-tag.yml@56f6c079601fda0dd108741e869c6b37700ef76b # v1.0.2
     permissions:
       contents: write
     with:
